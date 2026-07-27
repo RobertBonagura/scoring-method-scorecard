@@ -53,22 +53,67 @@ Scorecard:
 
 Score:
 - id: UUID (PK)
-- scorecard: UUID ( FK -> Scorecard.id)
+- scorecard_id: UUID ( FK -> Scorecard.id)
 - hole_id: UUID (FK -> Hole.id)
-- enter_zone_result: ZoneResult
-- down_in_three_result: DownInThree
-- short_putt_result: ShortPutt
-- total_putts: int
-- total_strokes: int
+- enter_zone_result: ZoneResult?
+- down_in_three_result: DownInThree?
+- short_putt_result: ShortPutt?
+- total_putts: int?
+- total_strokes: int?
+
+Notes on the grade fields being nullable: `start_round` pre-creates one Score row per hole so the
+client has a `score_id` to PATCH against. A hole that has not been played yet therefore holds NULL,
+which is a distinct state from every graded outcome — it is not the same as an X.
+
+Constraints worth stating explicitly:
+- Hole: UNIQUE (course_id, number)
+- Score: UNIQUE (scorecard_id, hole_id) — one grade row per hole per card
+- Scorecard: partial UNIQUE index on (user_id) WHERE status = IN_PROGRESS, so a user cannot hold two
+  open rounds. This makes a duplicated or retried start_round fail loudly instead of leaving the
+  client to disambiguate two active cards.
 
 # APIs:
+
+Every non-2xx response uses one envelope:
+{ error: { code: string, message: string, details?: object } }
 
 POST /courses/{course_id}/start_round
 Request: 
 {
     user_id: UUID
 }
-Response 201: Scorecard
+Response 201: Scorecard + its Scores
+{
+    id: UUID,
+    course_id: UUID,
+    user_id: UUID,
+    date: date,
+    status: IN_PROGRESS,
+    scores: [
+        {
+            id: UUID,
+            hole_id: UUID,
+            hole_number: int,
+            par: int,
+            yards: int,
+            enter_zone_result: ZoneResult?,
+            down_in_three_result: DownInThree?,
+            short_putt_result: ShortPutt?,
+            total_putts: int?,
+            total_strokes: int?
+        }
+    ]
+}
+Response 400: invalid_course_id | invalid_user_id | invalid_body
+Response 404: course_not_found | user_not_found
+Response 409: round_in_progress — details.scorecard_id carries the open card so the client can resume
+Response 422: course_has_no_holes
+
+The 201 embeds the scores rather than returning the bare Scorecard: the client cannot issue any
+PATCH without the score_ids, so returning them here saves a mandatory follow-up round trip.
+
+Creating the scorecard and its 18 score rows happens in one transaction. A card holding 11 of 18
+rows would be a silently unfinishable round, so partial success is not an acceptable outcome.
 
 PATCH /scorecards/{scorecard_id}/scores/{score_id}
 Request:
@@ -83,5 +128,16 @@ Response 200: Score
 
 POST /scorecards/{scorecard_id}/publish
 Response 200: Scorecard {status: PUBLISHED }
+
+GET /healthz
+Response 200: { status: "ok" }
+Liveness probe. Does not touch the database on purpose — a database blip should drain traffic via
+readiness, not restart pods via liveness.
+
+GET /readyz
+Response 200: { status: "ok" }
+Response 503: { error: { code: "not_ready", ... } }
+Readiness probe. Pings the database, so an instance that cannot serve is pulled from the load
+balancer rather than returning errors.
 
 

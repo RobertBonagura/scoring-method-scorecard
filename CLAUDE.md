@@ -4,7 +4,46 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-This repository is pre-implementation. It currently contains only design/planning docs (`BRAIN_DUMP.md`, `docs/THE_SCORING_METHOD.md`) — no source code, build system, dependency manifest, or tests exist yet. There are no build, lint, or test commands to run. Once code is added (expected: Go backend), this file should be updated with the actual commands.
+Early implementation. The Go backend is scaffolded and one endpoint works end-to-end:
+`POST /courses/{course_id}/start_round`, plus `/healthz` and `/readyz`. Not yet built: `PATCH`
+scores, `publish`, the FR2 assessment engine, the debug web UI, and any Docker/EKS deployment.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `make db-up` / `make db-down` | Start / stop local Postgres via Docker Compose |
+| `make migrate` / `make migrate-down` | Apply / roll back goose migrations |
+| `make sqlc` | Regenerate `internal/store` |
+| `make run` / `make build` | Run / compile the API |
+| `make test` | `go test ./...` |
+| `make db-psql` | `psql` shell inside the container |
+
+There is no linter configured; use `gofmt -l .` and `go vet ./...`.
+
+`goose` and `sqlc` are pinned as Go tools in `go.mod` — invoke them as `go tool goose` / `go tool
+sqlc`, never assume a global install.
+
+## Code layout and conventions
+
+```
+cmd/api/            entrypoint, wiring, graceful shutdown
+internal/api/       HTTP: router, middleware, handlers, hand-written wire types
+internal/round/     domain logic
+internal/db/        pgx pool + transaction runner
+internal/store/     sqlc-GENERATED — never hand-edit; change db/queries and run `make sqlc`
+db/migrations/      goose migrations (never edit an applied one; add a new file)
+db/queries/         SQL that sqlc compiles into internal/store
+```
+
+- `internal/round` depends on the `Querier` / `TxRunner` interfaces it declares, not on pgx. Keep it
+  that way — it is what lets the domain tests run without a database.
+- HTTP response structs in `internal/api` are hand-written rather than reusing generated store
+  types, so the wire contract does not silently change when the schema does.
+- Multi-row writes go through `TxRunner.InTx`. Anything that must be all-or-nothing (like a
+  scorecard plus its 18 score rows) belongs in one transaction.
+- Errors: domain packages return sentinel errors / typed errors; `internal/api` owns the mapping
+  from those to status codes and the `{"error":{"code","message","details"}}` envelope.
 
 ## What this project is
 
