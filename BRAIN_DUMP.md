@@ -115,19 +115,122 @@ PATCH without the score_ids, so returning them here saves a mandatory follow-up 
 Creating the scorecard and its 18 score rows happens in one transaction. A card holding 11 of 18
 rows would be a silently unfinishable round, so partial success is not an acceptable outcome.
 
-PATCH /scorecards/{scorecard_id}/scores/{score_id}
-Request:
+GET /scorecards/{scorecard_id}
+Response 200: Scorecard + its Scores (same body as the start_round 201)
+Response 400: invalid_scorecard_id
+Response 404: scorecard_not_found
+
+The scorecard and its scores are read in one transaction, so the two cannot come from different
+snapshots — a publish landing between them would otherwise return an IN_PROGRESS status next to
+scores read after it was published.
+
+GET /scorecards
+Query: user_id?: UUID, status?: ScorecardStatus, limit?: int (1..200, default 50)
+Response 200:
 {
-    enter_zone_result?: ZoneResult,
-    down_in_three_result?: DownInThree,
-    short_putt_result?: ShortPutt,
-    total_putts?: int
-    total_strokes?: int
+    scorecards: [
+        {
+            id: UUID,
+            course_id: UUID,
+            course_name: string,
+            user_id: UUID,
+            date: date,
+            status: ScorecardStatus,
+            hole_count: int,
+            holes_recorded: int
+        }
+    ]
 }
-Response 200: Score
+Response 400: invalid_user_id | invalid_status | invalid_limit
+
+The list returns summaries, not full cards: 50 cards would otherwise carry 900 score rows nobody
+asked for, which is the wrong default under a p95 < 300ms budget. `holes_recorded` counts the holes
+with a non-null enter_zone_result, which is enough to show round progress; the caller fetches
+GET /scorecards/{id} for the card itself. The response is an object rather than a bare array so
+pagination fields can be added without a breaking change, and `limit` is capped so one caller cannot
+ask for every round ever played.
+
+DELETE /scorecards/{scorecard_id}
+Response 204: no body
+Response 400: invalid_scorecard_id
+Response 404: scorecard_not_found
+
+Hard delete; the score rows go with it via ON DELETE CASCADE. Deleting an IN_PROGRESS card is how a
+user abandons a round they did not finish, and it also releases the one-active-round-per-user index.
+Published cards are deletable too — deliberately, since this is the only way to remove a round —
+but that is in tension with the "no data loss" NFR: if published rounds become the history that FR2
+assessments are derived from, this should become a soft delete (a deleted_at column) or refuse
+published cards with a 409.
+
+PATCH /scorecards/{scorecard_id}/scores/{score_id}
+Request: every field optional; at least one must be present
+{
+    enter_zone_result?: ZoneResult | null,
+    down_in_three_result?: DownInThree | null,
+    short_putt_result?: ShortPutt | null,
+    total_putts?: int | null,
+    total_strokes?: int | null
+}
+Response 200: the single updated Score
+{
+    id: UUID,
+    hole_id: UUID,
+    hole_number: int,
+    par: int,
+    yards: int,
+    enter_zone_result: ZoneResult?,
+    down_in_three_result: DownInThree?,
+    short_putt_result: ShortPutt?,
+    total_putts: int?,
+    total_strokes: int?
+}
+Response 400: invalid_scorecard_id | invalid_score_id | invalid_body | empty_patch
+            | invalid_enter_zone_result | invalid_down_in_three_result | invalid_short_putt_result
+            | invalid_total_putts | invalid_total_strokes
+Response 404: scorecard_not_found | score_not_found
+Response 409: scorecard_published
+
+An omitted field and an explicit `null` mean different things: omitted leaves the column as it is,
+`null` clears the grade back to "not recorded". Collapsing the two — the usual
+`COALESCE(param, column)` update — would make a mis-tapped grade impossible to undo, so the SQL
+pairs each column with a `set_` flag instead.
+
+Only the patched hole comes back, not the whole card. This endpoint fires once per hole as the
+player walks the course, and re-sending 18 rows on every tap is the wrong default under a
+p95 < 300ms budget.
+
+Grade strings are validated in the HTTP layer rather than being passed through to Postgres, so an
+unknown value is a 400 naming the field instead of a failed enum cast surfacing as a 500. Same for
+the `total_putts >= 0` / `total_strokes > 0` bounds, which mirror the table's CHECK constraints.
+
+The scorecard is read `FOR UPDATE` before the write. That is what rejects an edit to a published
+card — once a round is closed its grades are the history FR2 assesses, not a draft — and holding the
+lock across the update stops a concurrent publish from landing between the status check and the
+write. The score is matched on `scorecard_id` as well as `id`, so a score belonging to another card
+is not reachable through this card's URL; that case and a genuinely missing score are both
+`score_not_found`, since telling them apart would leak whether an id exists elsewhere.
 
 POST /scorecards/{scorecard_id}/publish
-Response 200: Scorecard {status: PUBLISHED }
+Response 200: Scorecard + its Scores, with status PUBLISHED
+Response 400: invalid_scorecard_id
+Response 404: scorecard_not_found
+Response 409: already_published | incomplete_scorecard — details.missing_holes lists the hole
+             numbers still unrecorded, so the client can send the player back to them
+
+Publishing is what closes a round out, and therefore what frees the user to start the next one —
+the partial unique index only permits one IN_PROGRESS card per user. The whole card comes back
+rather than just the new status: this is the last call of a round, so the client wants the final
+card to display.
+
+The status is read under a row lock (SELECT ... FOR UPDATE) and written in the same transaction, so
+two concurrent publishes serialise and the second gets the 409 instead of silently re-publishing.
+
+Publish refuses a card with unrecorded holes. The FR2 assessment reads the round as a whole, so a
+diagnosis drawn from 11 of 18 holes would be a wrong answer rather than a partial one. A hole counts
+as recorded once it has all four grades — enter_zone_result, down_in_three_result, short_putt_result
+and total_putts. `total_strokes` is deliberately not required: it is context for the player, not one
+of the four things The Scoring Method grades. The completeness check runs under the same row lock as
+the status flip, so a PATCH cannot un-record a hole in between.
 
 GET /healthz
 Response 200: { status: "ok" }

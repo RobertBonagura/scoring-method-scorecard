@@ -4,9 +4,30 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early implementation. The Go backend is scaffolded and one endpoint works end-to-end:
-`POST /courses/{course_id}/start_round`, plus `/healthz` and `/readyz`. Not yet built: `PATCH`
-scores, `publish`, the FR2 assessment engine, the debug web UI, and any Docker/EKS deployment.
+Early implementation. FR1 is complete — a user can start a round, record Scoring Method grades for
+all 18 holes, and publish it:
+
+- `POST /courses/{course_id}/start_round`
+- `GET /scorecards` (optional `user_id` / `status` / `limit` filters; returns summaries, not full cards)
+- `GET /scorecards/{scorecard_id}`
+- `PATCH /scorecards/{scorecard_id}/scores/{score_id}`
+- `POST /scorecards/{scorecard_id}/publish`
+- `DELETE /scorecards/{scorecard_id}`
+- `/healthz` and `/readyz`
+
+The React debug client in `client/` covers all of them. Not yet built: the FR2 assessment engine,
+and any Docker/EKS deployment.
+
+Two things about `PATCH` scores are load-bearing and easy to break:
+
+- An omitted field and an explicit `null` are different. Omitted leaves the column alone; `null`
+  clears the grade back to "not recorded". This is why the `UpdateScore` query pairs each column
+  with a `set_` flag instead of the usual `COALESCE(param, column)`, and why `internal/api` decodes
+  into an `optional[T]` rather than a plain pointer — `encoding/json` cannot otherwise tell absent
+  from null.
+- `publish` refuses a card with unrecorded holes (409 `incomplete_scorecard`, with the hole numbers
+  in `details.missing_holes`). A hole counts as recorded once it has all four grades; `total_strokes`
+  is not required.
 
 ## Commands
 
@@ -18,6 +39,7 @@ scores, `publish`, the FR2 assessment engine, the debug web UI, and any Docker/E
 | `make run` / `make build` | Run / compile the API |
 | `make test` | `go test ./...` |
 | `make db-psql` | `psql` shell inside the container |
+| `make client-install` / `make client-dev` / `make client-build` | Debug web client: install, serve on :5173, typecheck + build |
 
 There is no linter configured; use `gofmt -l .` and `go vet ./...`.
 
@@ -34,6 +56,7 @@ internal/db/        pgx pool + transaction runner
 internal/store/     sqlc-GENERATED — never hand-edit; change db/queries and run `make sqlc`
 db/migrations/      goose migrations (never edit an applied one; add a new file)
 db/queries/         SQL that sqlc compiles into internal/store
+client/             React + Vite debug web client — self-contained, own package.json/tsconfig
 ```
 
 - `internal/round` depends on the `Querier` / `TxRunner` interfaces it declares, not on pgx. Keep it
@@ -44,6 +67,12 @@ db/queries/         SQL that sqlc compiles into internal/store
   scorecard plus its 18 score rows) belongs in one transaction.
 - Errors: domain packages return sentinel errors / typed errors; `internal/api` owns the mapping
   from those to status codes and the `{"error":{"code","message","details"}}` envelope.
+- `client/` is a debugging tool, not the product — the real client is the mobile app, out of scope
+  here. Keep it dependency-light (React + Vite only) and only surface endpoints that actually exist.
+  It calls same-origin relative paths through the Vite dev proxy, so the Go server needs no CORS
+  handling; a new top-level API path must be added to `proxy` in `client/vite.config.ts`.
+- `client/src/types.ts` mirrors the wire contract by hand, for the same reason `internal/api` does.
+  When a response shape changes, both sides get updated deliberately.
 
 ## What this project is
 

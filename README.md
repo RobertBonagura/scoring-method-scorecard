@@ -50,9 +50,44 @@ curl -s -X POST localhost:8080/courses/$COURSE/start_round \
   -d "{\"user_id\":\"$USER\"}" | jq
 ```
 
-That returns a `201` with a new scorecard and one blank score row per hole.
+That returns a `201` with a new scorecard and one blank score row per hole. The rest of the round
+lifecycle, using the `id` from that response:
+
+```bash
+CARD=<scorecard_id from the 201>
+
+curl -s localhost:8080/scorecards | jq                    # summaries, newest first
+curl -s "localhost:8080/scorecards?status=IN_PROGRESS" | jq
+curl -s localhost:8080/scorecards/$CARD | jq              # the full card
+
+# record a hole, using a score id from the card above
+SCORE=<score id from the card>
+curl -s -X PATCH localhost:8080/scorecards/$CARD/scores/$SCORE \
+  -H 'content-type: application/json' \
+  -d '{"enter_zone_result":"CHECK","down_in_three_result":"X","short_putt_result":"CHECK","total_putts":2}' | jq
+
+curl -s -X POST localhost:8080/scorecards/$CARD/publish | jq   # closes the round out
+curl -s -i -X DELETE localhost:8080/scorecards/$CARD     # 204, scores cascade
+```
+
+`publish` returns `409 incomplete_scorecard` until every hole has all four grades, listing the ones
+still missing in `details.missing_holes`.
+
+A user may hold only one `IN_PROGRESS` card at a time, so a second `start_round` returns `409` until
+the open one is published or deleted. The `409` body carries the open card's id in
+`details.scorecard_id` so the client can resume it.
 
 > If port 8080 is taken, run `PORT=8081 make run`.
+
+Or use the debug web client instead of `curl` — a small React app that exercises the same endpoints
+and shows the raw request/response for each call:
+
+```bash
+make client-install   # once
+make client-dev       # http://localhost:5173
+```
+
+See [client/README.md](client/README.md).
 
 ## Make targets
 
@@ -64,9 +99,13 @@ That returns a `201` with a new scorecard and one blank score row per hole.
 | `make sqlc` | Regenerate `internal/store` from `db/queries` + `db/migrations` |
 | `make run` / `make build` | Run / compile the API |
 | `make test` | Run all tests |
+| `make client-install` / `make client-dev` | Install / serve the debug web client on :5173 |
 
 Configuration is read from the environment; see [.env.example](.env.example). `DATABASE_URL` is
 required and the server refuses to start without it.
+
+For the schema, the migration and codegen workflow, and an admin runbook, see
+[docs/DATABASE.md](docs/DATABASE.md).
 
 ## API
 
@@ -129,6 +168,108 @@ Errors: `400` `invalid_course_id` / `invalid_user_id` / `invalid_body`, `404` `c
 `user_not_found`, `409` `round_in_progress` (with the in-progress `scorecard_id` in `details` so the
 client can resume), `422` `course_has_no_holes`.
 
+### `GET /scorecards/{scorecard_id}`
+
+`200` with the same body as the `start_round` `201`. The card and its scores are read in one
+transaction so they cannot come from different snapshots.
+
+Errors: `400` `invalid_scorecard_id`, `404` `scorecard_not_found`.
+
+### `GET /scorecards`
+
+Card summaries, newest first. Optional query parameters: `user_id`, `status`
+(`IN_PROGRESS` | `PUBLISHED`), and `limit` (1–200, default 50).
+
+```json
+{
+  "scorecards": [
+    {
+      "id": "uuid",
+      "course_id": "uuid",
+      "course_name": "Sample Links (Par 72)",
+      "user_id": "uuid",
+      "date": "2026-07-30",
+      "status": "IN_PROGRESS",
+      "hole_count": 18,
+      "holes_recorded": 7
+    }
+  ]
+}
+```
+
+Summaries, not full cards: 50 cards would otherwise carry 900 score rows nobody asked for, which is
+the wrong default under a p95 < 300ms budget. `holes_recorded` counts holes with a non-null
+`enter_zone_result`, which is enough to show progress; fetch the card itself by id. The response is
+an object rather than a bare array so pagination fields can be added later without breaking clients.
+
+Errors: `400` `invalid_user_id` / `invalid_status` / `invalid_limit`.
+
+### `PATCH /scorecards/{scorecard_id}/scores/{score_id}`
+
+Records or corrects the grades for one hole. Every field is optional, but the body must set at least
+one. Returns the single updated score, not the whole card — this fires once per hole as the player
+walks the course, and re-sending 18 rows on every tap is the wrong default under a p95 < 300ms
+budget.
+
+```json
+{
+  "enter_zone_result": "CHECK",
+  "down_in_three_result": "X",
+  "short_putt_result": "PLUS",
+  "total_putts": 2,
+  "total_strokes": 5
+}
+```
+
+An omitted field and an explicit `null` mean different things. Omitted leaves the column alone;
+`null` clears that grade back to "not recorded", which is how a player undoes a mis-tap. Collapsing
+the two — the usual `COALESCE(param, column)` update — would make a wrong grade impossible to
+retract, so the `UpdateScore` query pairs each column with a `set_` flag instead, and the HTTP layer
+decodes into an `optional[T]` because `encoding/json` cannot tell absent from null with a plain
+pointer.
+
+Grades are validated before they reach Postgres, so a bad value is a `400` naming the field rather
+than a failed enum cast surfacing as a `500`.
+
+The card is read `FOR UPDATE` first. That rejects edits to a published card — once a round is closed
+its grades are the history FR2 assesses, not a draft — and holding the lock across the write stops a
+concurrent publish landing between the status check and the update. The score is matched on
+`scorecard_id` as well as `id`, so a score belonging to another card is not reachable through this
+card's URL.
+
+Errors: `400` `invalid_scorecard_id` / `invalid_score_id` / `invalid_body` / `empty_patch` /
+`invalid_<field>`, `404` `scorecard_not_found` / `score_not_found`, `409` `scorecard_published`.
+
+### `POST /scorecards/{scorecard_id}/publish`
+
+Flips the card to `PUBLISHED` and returns it in full — this is the last call of a round, so the
+client wants the final card. Publishing is what frees the user to start their next round, since only
+one `IN_PROGRESS` card per user is permitted.
+
+The status is read under a row lock and written in the same transaction, so two concurrent publishes
+serialise and the second gets a `409` rather than silently re-publishing.
+
+It also refuses a card with unrecorded holes. FR2's assessment reads the round as a whole, so a
+diagnosis drawn from 11 of 18 holes would be a wrong answer rather than a partial one. A hole counts
+as recorded once it has all four grades; `total_strokes` is not required, being context for the
+player rather than one of the four things The Scoring Method grades. The completeness check runs
+under the same lock as the status flip, so a `PATCH` cannot un-record a hole in between.
+
+Errors: `400` `invalid_scorecard_id`, `404` `scorecard_not_found`, `409` `already_published` /
+`incomplete_scorecard` (with the outstanding hole numbers in `details.missing_holes`).
+
+### `DELETE /scorecards/{scorecard_id}`
+
+`204` with no body. Hard delete; the score rows go with it via `ON DELETE CASCADE`. Deleting an
+`IN_PROGRESS` card is how a user abandons an unfinished round, and it also releases the
+one-active-round-per-user index.
+
+Errors: `400` `invalid_scorecard_id`, `404` `scorecard_not_found`.
+
+Published cards are deletable too, deliberately — it is the only way to remove a round — but that
+sits awkwardly against the "no data loss" NFR. If published rounds become the history FR2 assessments
+are derived from, this should become a soft delete or refuse published cards with a `409`.
+
 ## Layout
 
 ```
@@ -139,6 +280,7 @@ internal/db/        pgx pool + transaction runner
 internal/store/     sqlc-generated — do not hand-edit; run `make sqlc`
 db/migrations/      goose migrations
 db/queries/         SQL that sqlc compiles into internal/store
+client/             React + Vite debug web client (self-contained; own package.json)
 ```
 
 `internal/round` depends on interfaces (`Querier`, `TxRunner`), not on pgx, which is what lets the
@@ -146,13 +288,13 @@ domain tests run without a database.
 
 ## Status and roadmap
 
-Working today: the schema, health/readiness probes, and `POST /courses/{id}/start_round`.
+FR1 is done: a user can start a round, record Scoring Method grades for all 18 holes, and publish
+it. That plus the schema, the health/readiness probes, listing and deleting rounds, and a debug web
+client covering all of it.
 
 Next:
 
-1. `PATCH /scorecards/{id}/scores/{score_id}` and `POST /scorecards/{id}/publish` — completes FR1.
-2. The end-of-round assessment and practice plan (FR2), following the scenarios in
+1. The end-of-round assessment and practice plan (FR2), following the scenarios in
    [docs/THE_SCORING_METHOD.md](docs/THE_SCORING_METHOD.md) §3.
-3. A minimal debug web UI for exercising the API.
-4. Dockerfile, Kubernetes manifests, EKS — wiring `/healthz` and `/readyz` to the liveness and
+2. Dockerfile, Kubernetes manifests, EKS — wiring `/healthz` and `/readyz` to the liveness and
    readiness probes.

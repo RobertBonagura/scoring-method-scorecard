@@ -42,6 +42,22 @@ type CreateScoresParams struct {
 	HoleID      uuid.UUID `json:"hole_id"`
 }
 
+const deleteScorecard = `-- name: DeleteScorecard :execrows
+DELETE FROM scorecards
+WHERE id = $1
+`
+
+// DeleteScorecard reports the rows affected so the caller can tell "deleted" from
+// "never existed" without a preceding read. Score rows go with it via the
+// ON DELETE CASCADE on scores.scorecard_id.
+func (q *Queries) DeleteScorecard(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteScorecard, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getActiveScorecardForUser = `-- name: GetActiveScorecardForUser :one
 SELECT id, course_id, user_id, date, status, created_at FROM scorecards
 WHERE user_id = $1 AND status = 'IN_PROGRESS'
@@ -78,6 +94,100 @@ func (q *Queries) GetScorecard(ctx context.Context, id uuid.UUID) (Scorecard, er
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getScorecardForUpdate = `-- name: GetScorecardForUpdate :one
+SELECT id, course_id, user_id, date, status, created_at FROM scorecards
+WHERE id = $1
+FOR UPDATE
+`
+
+// GetScorecardForUpdate takes a row lock so publish can read the current status
+// and write the new one without a concurrent publish slipping between the two.
+func (q *Queries) GetScorecardForUpdate(ctx context.Context, id uuid.UUID) (Scorecard, error) {
+	row := q.db.QueryRow(ctx, getScorecardForUpdate, id)
+	var i Scorecard
+	err := row.Scan(
+		&i.ID,
+		&i.CourseID,
+		&i.UserID,
+		&i.Date,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const listScorecards = `-- name: ListScorecards :many
+SELECT
+    sc.id, sc.course_id, sc.user_id, sc.date, sc.status, sc.created_at,
+    c.name AS course_name,
+    count(s.id)                                        AS hole_count,
+    count(s.enter_zone_result)                         AS holes_recorded
+FROM scorecards sc
+JOIN courses c ON c.id = sc.course_id
+LEFT JOIN scores s ON s.scorecard_id = sc.id
+WHERE ($1::uuid IS NULL OR sc.user_id = $1::uuid)
+  AND ($2::scorecard_status IS NULL OR sc.status = $2::scorecard_status)
+GROUP BY sc.id, c.name
+ORDER BY sc.date DESC, sc.created_at DESC
+LIMIT $3
+`
+
+type ListScorecardsParams struct {
+	UserID   *uuid.UUID       `json:"user_id"`
+	Status   *ScorecardStatus `json:"status"`
+	RowLimit int32            `json:"row_limit"`
+}
+
+type ListScorecardsRow struct {
+	ID            uuid.UUID          `json:"id"`
+	CourseID      uuid.UUID          `json:"course_id"`
+	UserID        uuid.UUID          `json:"user_id"`
+	Date          pgtype.Date        `json:"date"`
+	Status        ScorecardStatus    `json:"status"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	CourseName    string             `json:"course_name"`
+	HoleCount     int64              `json:"hole_count"`
+	HolesRecorded int64              `json:"holes_recorded"`
+}
+
+// ListScorecards returns card summaries, newest first. The scores themselves are
+// deliberately left out: a list of 50 cards would otherwise carry 900 score rows
+// that the caller almost never needs. The recorded counts give enough to show
+// progress, and GET /scorecards/{id} fetches the full card.
+//
+// Both filters are optional. The `narg IS NULL OR column = narg` form is how a
+// single prepared statement serves all four filter combinations; the casts are
+// required so Postgres can infer the parameter types.
+func (q *Queries) ListScorecards(ctx context.Context, arg ListScorecardsParams) ([]ListScorecardsRow, error) {
+	rows, err := q.db.Query(ctx, listScorecards, arg.UserID, arg.Status, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListScorecardsRow{}
+	for rows.Next() {
+		var i ListScorecardsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CourseID,
+			&i.UserID,
+			&i.Date,
+			&i.Status,
+			&i.CreatedAt,
+			&i.CourseName,
+			&i.HoleCount,
+			&i.HolesRecorded,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listScoresByScorecard = `-- name: ListScoresByScorecard :many
@@ -143,4 +253,172 @@ func (q *Queries) ListScoresByScorecard(ctx context.Context, scorecardID uuid.UU
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUngradedHoles = `-- name: ListUngradedHoles :many
+SELECT h.number
+FROM scores s
+JOIN holes h ON h.id = s.hole_id
+WHERE s.scorecard_id = $1
+  AND (s.enter_zone_result IS NULL
+    OR s.down_in_three_result IS NULL
+    OR s.short_putt_result IS NULL
+    OR s.total_putts IS NULL)
+ORDER BY h.number
+`
+
+// ListUngradedHoles returns the numbers of the holes on a card that are not
+// fully recorded — what publish refuses on, since the FR2 assessment is only
+// meaningful over a whole round. total_strokes is deliberately not required: it
+// is context for the player, not one of the four Scoring Method grades.
+func (q *Queries) ListUngradedHoles(ctx context.Context, scorecardID uuid.UUID) ([]int32, error) {
+	rows, err := q.db.Query(ctx, listUngradedHoles, scorecardID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int32{}
+	for rows.Next() {
+		var number int32
+		if err := rows.Scan(&number); err != nil {
+			return nil, err
+		}
+		items = append(items, number)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const publishScorecard = `-- name: PublishScorecard :one
+UPDATE scorecards
+SET status = 'PUBLISHED'
+WHERE id = $1
+RETURNING id, course_id, user_id, date, status, created_at
+`
+
+func (q *Queries) PublishScorecard(ctx context.Context, id uuid.UUID) (Scorecard, error) {
+	row := q.db.QueryRow(ctx, publishScorecard, id)
+	var i Scorecard
+	err := row.Scan(
+		&i.ID,
+		&i.CourseID,
+		&i.UserID,
+		&i.Date,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateScore = `-- name: UpdateScore :one
+WITH updated AS (
+    UPDATE scores
+    SET enter_zone_result = CASE WHEN $1::bool
+            THEN $2::zone_result
+            ELSE enter_zone_result END,
+        down_in_three_result = CASE WHEN $3::bool
+            THEN $4::down_in_three
+            ELSE down_in_three_result END,
+        short_putt_result = CASE WHEN $5::bool
+            THEN $6::short_putt
+            ELSE short_putt_result END,
+        total_putts = CASE WHEN $7::bool
+            THEN $8::int
+            ELSE total_putts END,
+        total_strokes = CASE WHEN $9::bool
+            THEN $10::int
+            ELSE total_strokes END,
+        updated_at = now()
+    WHERE scores.id = $11
+      AND scores.scorecard_id = $12
+    RETURNING id, scorecard_id, hole_id, enter_zone_result, down_in_three_result, short_putt_result, total_putts, total_strokes, created_at, updated_at
+)
+SELECT
+    u.id, u.scorecard_id, u.hole_id, u.enter_zone_result, u.down_in_three_result, u.short_putt_result, u.total_putts, u.total_strokes, u.created_at, u.updated_at,
+    h.number AS hole_number,
+    h.par    AS hole_par,
+    h.yards  AS hole_yards
+FROM updated u
+JOIN holes h ON h.id = u.hole_id
+`
+
+type UpdateScoreParams struct {
+	SetEnterZoneResult   bool         `json:"set_enter_zone_result"`
+	EnterZoneResult      *ZoneResult  `json:"enter_zone_result"`
+	SetDownInThreeResult bool         `json:"set_down_in_three_result"`
+	DownInThreeResult    *DownInThree `json:"down_in_three_result"`
+	SetShortPuttResult   bool         `json:"set_short_putt_result"`
+	ShortPuttResult      *ShortPutt   `json:"short_putt_result"`
+	SetTotalPutts        bool         `json:"set_total_putts"`
+	TotalPutts           *int32       `json:"total_putts"`
+	SetTotalStrokes      bool         `json:"set_total_strokes"`
+	TotalStrokes         *int32       `json:"total_strokes"`
+	ID                   uuid.UUID    `json:"id"`
+	ScorecardID          uuid.UUID    `json:"scorecard_id"`
+}
+
+type UpdateScoreRow struct {
+	ID                uuid.UUID          `json:"id"`
+	ScorecardID       uuid.UUID          `json:"scorecard_id"`
+	HoleID            uuid.UUID          `json:"hole_id"`
+	EnterZoneResult   *ZoneResult        `json:"enter_zone_result"`
+	DownInThreeResult *DownInThree       `json:"down_in_three_result"`
+	ShortPuttResult   *ShortPutt         `json:"short_putt_result"`
+	TotalPutts        *int32             `json:"total_putts"`
+	TotalStrokes      *int32             `json:"total_strokes"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	HoleNumber        int32              `json:"hole_number"`
+	HolePar           int32              `json:"hole_par"`
+	HoleYards         int32              `json:"hole_yards"`
+}
+
+// UpdateScore applies a partial update to one hole's line on a card.
+//
+// Each column is paired with a set_ flag rather than written as the usual
+// COALESCE(narg, column): PATCH has to tell an absent field (leave the column
+// alone) from an explicit null (clear the grade back to "not recorded"), and
+// COALESCE collapses both onto "leave alone" — which would make a mis-tapped
+// grade impossible to undo.
+//
+// scorecard_id in the WHERE clause is a scoping check, not an optimisation: a
+// score id belonging to another card must not be reachable through this card's
+// URL. Zero rows updated is what the caller reports as a 404.
+//
+// The UPDATE is wrapped in a CTE so the returned row can be joined back to holes
+// and carry the same hole context as ListScoresByScorecard.
+func (q *Queries) UpdateScore(ctx context.Context, arg UpdateScoreParams) (UpdateScoreRow, error) {
+	row := q.db.QueryRow(ctx, updateScore,
+		arg.SetEnterZoneResult,
+		arg.EnterZoneResult,
+		arg.SetDownInThreeResult,
+		arg.DownInThreeResult,
+		arg.SetShortPuttResult,
+		arg.ShortPuttResult,
+		arg.SetTotalPutts,
+		arg.TotalPutts,
+		arg.SetTotalStrokes,
+		arg.TotalStrokes,
+		arg.ID,
+		arg.ScorecardID,
+	)
+	var i UpdateScoreRow
+	err := row.Scan(
+		&i.ID,
+		&i.ScorecardID,
+		&i.HoleID,
+		&i.EnterZoneResult,
+		&i.DownInThreeResult,
+		&i.ShortPuttResult,
+		&i.TotalPutts,
+		&i.TotalStrokes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.HoleNumber,
+		&i.HolePar,
+		&i.HoleYards,
+	)
+	return i, err
 }

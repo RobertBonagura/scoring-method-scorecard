@@ -1,7 +1,8 @@
 DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/scorecard?sslmode=disable
 GOOSE_DIR := db/migrations
 
-.PHONY: db-up db-down db-psql migrate migrate-down sqlc run build test tidy
+.PHONY: db-up db-down db-psql migrate migrate-down sqlc run build test tidy \
+	client-install client-dev client-build
 
 ## db-up: start Postgres and wait until it accepts connections
 db-up:
@@ -42,3 +43,15 @@ test:
 ## tidy: tidy module dependencies
 tidy:
 	go mod tidy
+
+## client-install: install the debug web client's npm dependencies
+client-install:
+	cd client && npm install
+
+## client-dev: run the debug web client on :5173 (proxies the API on :8080)
+client-dev:
+	cd client && npm run dev
+
+## client-build: typecheck and build the debug web client to client/dist
+client-build:
+	cd client && npm run build
