@@ -325,7 +325,8 @@ FR1 is done: a user can start a round, record Scoring Method grades for all 18 h
 it. That plus the schema, the health/readiness probes, listing and deleting rounds, a debug web
 client covering all of it, and a Flutter app for playing a round hole by hole.
 
-The current focus is the user experience, so FR2 is deliberately deferred. Next:
+The current focus is the user experience, so FR2 is deliberately deferred. Next, in order — each one
+written up in [backlog/](backlog/), with its constraints and the decisions still open:
 
 1. Course discovery — `GET /courses` (search) and `GET /courses/{id}` with its holes. Until this
    exists both clients hardcode the seed course UUID, which is the app's biggest gap.
