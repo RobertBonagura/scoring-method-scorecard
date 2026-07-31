@@ -123,6 +123,47 @@ void main() {
     expect(find.textContaining('Not saved'), findsOneWidget);
   });
 
+  testWidgets('the next button walks the round one hole at a time', (tester) async {
+    final client = MockClient((_) async => http.Response('{}', 200));
+    await pumpHoleEntry(tester, client: client);
+
+    expect(find.text('401 yds'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Next hole'));
+    await tester.pumpAndSettle();
+
+    // Hole 2's yardage on screen is the proof the page actually moved.
+    expect(find.text('402 yds'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Previous hole'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('401 yds'), findsOneWidget);
+  });
+
+  testWidgets('stepping past either end of the round is disabled', (tester) async {
+    final client = MockClient((_) async => http.Response('{}', 200));
+    await pumpHoleEntry(tester, client: client);
+
+    // byTooltip finds the tooltip the button builds, not the button itself.
+    IconButton buttonFor(String tooltip) => tester.widget<IconButton>(
+          find.ancestor(
+            of: find.byTooltip(tooltip),
+            matching: find.byType(IconButton),
+          ),
+        );
+
+    // Two-hole card: back is dead on the first, forward on the last.
+    expect(buttonFor('Previous hole').onPressed, isNull);
+    expect(buttonFor('Next hole').onPressed, isNotNull);
+
+    await tester.tap(find.byTooltip('Next hole'));
+    await tester.pumpAndSettle();
+
+    expect(buttonFor('Previous hole').onPressed, isNotNull);
+    expect(buttonFor('Next hole').onPressed, isNull);
+  });
+
   testWidgets('progress counts holes with all four grades', (tester) async {
     final client = MockClient((_) async => http.Response('{}', 200));
     await pumpHoleEntry(tester, client: client);

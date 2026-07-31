@@ -118,7 +118,7 @@ class _HoleEntryScreenState extends State<HoleEntryScreen> {
                 ),
               ),
               // Pinned rather than scrolled past: it is the only always-visible
-              // view of the round, and the way to jump to a hole.
+              // view of the round, and the way to move between holes.
               HoleStrip(
                 scores: scores,
                 currentIndex: _current,

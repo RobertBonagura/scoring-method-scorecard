@@ -17,11 +17,17 @@ HoleProgress progressOf(Score score) {
   return started ? HoleProgress.partial : HoleProgress.empty;
 }
 
-/// The row of 18 holes pinned under the hole entry screen.
+/// The navigation bar pinned under the hole entry screen: 18 holes, flanked by
+/// step-back / step-forward buttons.
 ///
 /// It does two jobs at once: it is the only always-visible view of how the
 /// round is going, and it replaces blind swiping — the player can jump straight
 /// to the hole they need to fix instead of paging through the ones in between.
+///
+/// The chevrons exist because swiping is invisible and, over the number rows on
+/// the page, does not even work — those scroll sideways themselves and eat the
+/// drag. Moving one hole on is the most common thing the player does all round,
+/// so it gets a labelled target rather than an undiscoverable gesture.
 class HoleStrip extends StatefulWidget {
   const HoleStrip({
     super.key,
@@ -77,26 +83,68 @@ class _HoleStripState extends State<HoleStrip> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    final index = widget.currentIndex;
+    final last = widget.scores.length - 1;
+
     return Container(
-      height: 60,
+      height: 64,
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
         border: Border(top: BorderSide(color: theme.dividerColor)),
       ),
-      child: ListView.separated(
-        controller: _controller,
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        itemCount: widget.scores.length,
-        separatorBuilder: (_, _) => const SizedBox(width: _gap),
-        itemBuilder: (context, index) => SizedBox(
-          width: _cellWidth,
-          child: _HoleCell(
-            score: widget.scores[index],
-            current: index == widget.currentIndex,
-            onTap: () => widget.onSelect(index),
+      child: Row(
+        children: [
+          _StepButton(
+            icon: Icons.chevron_left,
+            label: 'Previous hole',
+            onTap: index > 0 ? () => widget.onSelect(index - 1) : null,
           ),
-        ),
+          Expanded(
+            child: ListView.separated(
+              controller: _controller,
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              itemCount: widget.scores.length,
+              separatorBuilder: (_, _) => const SizedBox(width: _gap),
+              itemBuilder: (context, index) => SizedBox(
+                width: _cellWidth,
+                child: _HoleCell(
+                  score: widget.scores[index],
+                  current: index == widget.currentIndex,
+                  onTap: () => widget.onSelect(index),
+                ),
+              ),
+            ),
+          ),
+          _StepButton(
+            icon: Icons.chevron_right,
+            label: 'Next hole',
+            onTap: index < last ? () => widget.onSelect(index + 1) : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A step one hole either way. Null [onTap] at the ends of the round, which
+/// greys the button out rather than hiding it — a control that disappears moves
+/// everything next to it, and this sits under the player's thumb.
+class _StepButton extends StatelessWidget {
+  const _StepButton({required this.icon, required this.label, this.onTap});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: IconButton.filledTonal(
+        onPressed: onTap,
+        icon: Icon(icon),
+        tooltip: label,
       ),
     );
   }
