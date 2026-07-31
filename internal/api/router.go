@@ -22,13 +22,17 @@ type RoundService interface {
 }
 
 type Server struct {
-	rounds RoundService
-	pinger Pinger
-	logger *slog.Logger
+	rounds      RoundService
+	pinger      Pinger
+	logger      *slog.Logger
+	corsOrigins []string
 }
 
-func NewServer(rounds RoundService, pinger Pinger, logger *slog.Logger) *Server {
-	return &Server{rounds: rounds, pinger: pinger, logger: logger}
+// NewServer builds the HTTP server. corsOrigins is normally empty; passing
+// origins installs the CORS middleware, which only a development client served
+// from its own origin needs. See cors in middleware.go.
+func NewServer(rounds RoundService, pinger Pinger, logger *slog.Logger, corsOrigins []string) *Server {
+	return &Server{rounds: rounds, pinger: pinger, logger: logger, corsOrigins: corsOrigins}
 }
 
 // Handler builds the routing table. Go 1.22+ ServeMux matches on method and
@@ -45,9 +49,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /scorecards/{scorecard_id}/scores/{score_id}", s.patchScore)
 	mux.HandleFunc("POST /scorecards/{scorecard_id}/publish", s.publishRound)
 
-	return chain(mux,
+	mw := []middleware{
 		requestID,
 		logging(s.logger),
 		recoverer(s.logger),
-	)
+	}
+	// Left out entirely when unconfigured, so the default deployment has no
+	// cross-origin surface at all rather than one that is merely empty.
+	if len(s.corsOrigins) > 0 {
+		mw = append(mw, cors(s.corsOrigins))
+	}
+
+	return chain(mux, mw...)
 }

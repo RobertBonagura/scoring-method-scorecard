@@ -1,8 +1,18 @@
 DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/scorecard?sslmode=disable
 GOOSE_DIR := db/migrations
 
+# Where the Flutter client looks for the API. Override for an Android emulator,
+# which cannot see the host's localhost: API_BASE_URL=http://10.0.2.2:8080
+API_BASE_URL ?= http://localhost:8080
+
+# Pinned so the browser origin is predictable: it has to match whatever
+# CORS_ALLOWED_ORIGINS the server was started with, and Flutter would otherwise
+# pick a random port every run.
+CLIENT_PORT ?= 5100
+
 .PHONY: db-up db-down db-psql migrate migrate-down sqlc run build test tidy \
-	client-install client-dev client-build
+	client-get client-run client-build client-analyze client-test \
+	debug-client-install debug-client-dev debug-client-build
 
 ## db-up: start Postgres and wait until it accepts connections
 db-up:
@@ -44,14 +54,35 @@ test:
 tidy:
 	go mod tidy
 
-## client-install: install the debug web client's npm dependencies
-client-install:
-	cd client && npm install
+## client-get: install the Flutter client's pub dependencies
+client-get:
+	cd client && flutter pub get
 
-## client-dev: run the debug web client on :5173 (proxies the API on :8080)
-client-dev:
-	cd client && npm run dev
+## client-run: run the Flutter client in Chrome against the API on :8080
+client-run:
+	cd client && flutter run -d chrome --web-port=$(CLIENT_PORT) \
+		--dart-define=API_BASE_URL=$(API_BASE_URL)
 
-## client-build: typecheck and build the debug web client to client/dist
+## client-build: compile the Flutter client for the web to client/build/web
 client-build:
-	cd client && npm run build
+	cd client && flutter build web --dart-define=API_BASE_URL=$(API_BASE_URL)
+
+## client-analyze: static analysis for the Flutter client
+client-analyze:
+	cd client && flutter analyze
+
+## client-test: run the Flutter client's tests
+client-test:
+	cd client && flutter test
+
+## debug-client-install: install the debug web client's npm dependencies
+debug-client-install:
+	cd debug-client && npm install
+
+## debug-client-dev: run the debug web client on :5173 (proxies the API on :8080)
+debug-client-dev:
+	cd debug-client && npm run dev
+
+## debug-client-build: typecheck and build the debug web client to debug-client/dist
+debug-client-build:
+	cd debug-client && npm run build

@@ -1,12 +1,13 @@
-# Scoring Method Scorecard — Backend
+# Scoring Method Scorecard
 
-A Go backend for a virtual golf scorecard built around **The Scoring Method**, a course-management
-system by PGA professional Will Robins that grades you against a 100-yard "scoring zone" rather than
+A virtual golf scorecard built around **The Scoring Method**, a course-management system by PGA
+professional Will Robins that grades you against a 100-yard "scoring zone" rather than
 strokes-to-par. Full rules: [docs/THE_SCORING_METHOD.md](docs/THE_SCORING_METHOD.md).
 
-The mobile client is out of scope for this repo — this is the API that client will call. The design
-is being worked as a systems-design exercise, so the architecture choices are meant to be justified
-by the non-functional requirements (99.99% availability, no data loss, p95 < 300ms). [BRAIN_DUMP.md](BRAIN_DUMP.md) is the design source of truth.
+Three pieces: a Go API, the Flutter app in `client/` that is its primary client, and a React debug
+UI in `debug-client/`. The design is being worked as a systems-design exercise, so the architecture
+choices are meant to be justified by the non-functional requirements (99.99% availability, no data
+loss, p95 < 300ms). [BRAIN_DUMP.md](BRAIN_DUMP.md) is the design source of truth.
 
 ## Stack
 
@@ -26,6 +27,8 @@ by the non-functional requirements (99.99% availability, no data loss, p95 < 300
 - Go 1.26+ (`go.mod` pins it; older toolchains download it automatically unless you have set
   `GOTOOLCHAIN=local`)
 - Docker (for local Postgres)
+- Flutter, for the app in `client/` only — `brew install --cask flutter`. Running it on the iOS
+  simulator additionally needs full Xcode; Chrome works without it.
 
 ## Quickstart
 
@@ -79,15 +82,41 @@ the open one is published or deleted. The `409` body carries the open card's id 
 
 > If port 8080 is taken, run `PORT=8081 make run`.
 
-Or use the debug web client instead of `curl` — a small React app that exercises the same endpoints
-and shows the raw request/response for each call:
+## Clients
+
+### Flutter app (`client/`)
+
+The primary client: pick up a round, grade it hole by hole, publish it.
 
 ```bash
-make client-install   # once
-make client-dev       # http://localhost:5173
+make client-get       # once
+make client-run       # opens in Chrome
 ```
 
+Running in a browser makes the app cross-origin to the API, so the server needs CORS — which it
+leaves off entirely unless asked. Start it with the origin `flutter run` reports:
+
+```bash
+CORS_ALLOWED_ORIGINS=http://localhost:PORT make run
+```
+
+On the iOS simulator or a device that step is unnecessary, since native HTTP requests have no origin.
+Point the app somewhere other than `localhost:8080` with `API_BASE_URL=... make client-run` — an
+Android emulator needs `http://10.0.2.2:8080` to reach the host.
+
 See [client/README.md](client/README.md).
+
+### Debug web client (`debug-client/`)
+
+A small React app that exercises every endpoint and shows the raw request/response for each call.
+It reaches the API through the Vite dev proxy, so it is same-origin and needs no CORS:
+
+```bash
+make debug-client-install   # once
+make debug-client-dev       # http://localhost:5173
+```
+
+See [debug-client/README.md](debug-client/README.md).
 
 ## Make targets
 
@@ -99,7 +128,9 @@ See [client/README.md](client/README.md).
 | `make sqlc` | Regenerate `internal/store` from `db/queries` + `db/migrations` |
 | `make run` / `make build` | Run / compile the API |
 | `make test` | Run all tests |
-| `make client-install` / `make client-dev` | Install / serve the debug web client on :5173 |
+| `make client-get` / `make client-run` | Install deps / run the Flutter client in Chrome |
+| `make client-analyze` / `make client-test` | Analyze / test the Flutter client |
+| `make debug-client-install` / `make debug-client-dev` | Install / serve the debug web client on :5173 |
 
 Configuration is read from the environment; see [.env.example](.env.example). `DATABASE_URL` is
 required and the server refuses to start without it.
@@ -280,7 +311,8 @@ internal/db/        pgx pool + transaction runner
 internal/store/     sqlc-generated — do not hand-edit; run `make sqlc`
 db/migrations/      goose migrations
 db/queries/         SQL that sqlc compiles into internal/store
-client/             React + Vite debug web client (self-contained; own package.json)
+client/             Flutter app — the primary client (self-contained; own pubspec)
+debug-client/       React + Vite debug web client (self-contained; own package.json)
 ```
 
 `internal/round` depends on interfaces (`Querier`, `TxRunner`), not on pgx, which is what lets the
@@ -289,12 +321,20 @@ domain tests run without a database.
 ## Status and roadmap
 
 FR1 is done: a user can start a round, record Scoring Method grades for all 18 holes, and publish
-it. That plus the schema, the health/readiness probes, listing and deleting rounds, and a debug web
-client covering all of it.
+it. That plus the schema, the health/readiness probes, listing and deleting rounds, a debug web
+client covering all of it, and a Flutter app for playing a round hole by hole.
 
-Next:
+The current focus is the user experience, so FR2 is deliberately deferred. Next:
 
-1. The end-of-round assessment and practice plan (FR2), following the scenarios in
+1. Course discovery — `GET /courses` (search) and `GET /courses/{id}` with its holes. Until this
+   exists both clients hardcode the seed course UUID, which is the app's biggest gap.
+2. Auth — JWT with Sign in with Apple/Google, so `user_id` comes from a verified token instead of
+   the request body.
+3. A local-first write queue in the Flutter app, so a round survives a course with no signal. The
+   API needs no changes for this: `PATCH` assigns fields rather than incrementing, so replaying a
+   queued write is idempotent, and one scorecard per device means no merge. A bulk sync endpoint is
+   a round-trip optimization to add only if 18 individual writes prove to be a problem.
+4. The end-of-round assessment and practice plan (FR2), following the scenarios in
    [docs/THE_SCORING_METHOD.md](docs/THE_SCORING_METHOD.md) §3.
-2. Dockerfile, Kubernetes manifests, EKS — wiring `/healthz` and `/readyz` to the liveness and
+5. Dockerfile, Kubernetes manifests, EKS — wiring `/healthz` and `/readyz` to the liveness and
    readiness probes.
