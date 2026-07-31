@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/RobertBonagura/rubywestband/internal/api"
-	"github.com/RobertBonagura/rubywestband/internal/config"
-	"github.com/RobertBonagura/rubywestband/internal/db"
-	"github.com/RobertBonagura/rubywestband/internal/round"
+	"github.com/robertbonagura/scoring-method-scorecard/internal/api"
+	"github.com/robertbonagura/scoring-method-scorecard/internal/config"
+	"github.com/robertbonagura/scoring-method-scorecard/internal/db"
+	"github.com/robertbonagura/scoring-method-scorecard/internal/round"
 )
 
 const shutdownTimeout = 15 * time.Second

@@ -37,7 +37,7 @@ plus `node_modules`. Go has a **module**: one `go.mod` file at the repo root tha
 module and pins every dependency.
 
 ```
-module github.com/RobertBonagura/rubywestband
+module github.com/robertbonagura/scoring-method-scorecard
 
 go 1.26.0
 
@@ -50,7 +50,7 @@ require (
 Three things to notice:
 
 - **The module name is a URL-ish path.** Imports inside the repo are absolute, rooted at
-  the module name: `import "github.com/RobertBonagura/rubywestband/internal/round"`.
+  the module name: `import "github.com/robertbonagura/scoring-method-scorecard/internal/round"`.
   There are no relative imports like `from ..round import service`.
 - **There is no `node_modules`.** Dependencies live in a shared, read-only, versioned cache
   on your machine (`$GOPATH/pkg/mod`). `go.sum` is the lockfile of cryptographic checksums.

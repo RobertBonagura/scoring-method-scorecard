@@ -1,4 +1,4 @@
-# rubywestband
+# Scoring Method Scorecard
 
 A virtual golf scorecard built around **The Scoring Method**, a course-management system by PGA
 professional Will Robins that grades you against a 100-yard "scoring zone" rather than

@@ -7,8 +7,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/RobertBonagura/rubywestband/internal/round"
-	"github.com/RobertBonagura/rubywestband/internal/store"
+	"github.com/robertbonagura/scoring-method-scorecard/internal/round"
+	"github.com/robertbonagura/scoring-method-scorecard/internal/store"
 )
 
 // RoundService is the domain behaviour the HTTP layer depends on.
