@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 
 import '../models/scorecard.dart';
 import '../state/round_store.dart';
-import 'hole_entry_screen.dart';
+import '../widgets/scorecard_grid.dart';
 
-/// End-of-round tallies and the publish action.
+/// The card view: the round as an actual Scoring Method scorecard, its round
+/// totals, and the publish action.
 ///
-/// The tallies are counted locally rather than fetched: every number here is
-/// derivable from the card already on screen, and this is not the FR2
-/// assessment — no diagnosis or practice plan, just the raw counts from
+/// The totals are counted locally rather than fetched — every number here is
+/// derivable from the card already on screen — and this is not the FR2
+/// assessment. No diagnosis or practice plan, just the raw counts from
 /// docs/THE_SCORING_METHOD.md §2.
+///
+/// Popping with a hole number is how the player gets back to a hole they tapped
+/// in the grid; the entry screen underneath does the jumping.
 class SummaryScreen extends StatelessWidget {
   const SummaryScreen({super.key, required this.store});
 
@@ -29,8 +33,7 @@ class SummaryScreen extends StatelessWidget {
     // The server lists exactly which holes are still unrecorded, so this can
     // send the player back to one instead of making them hunt for it.
     if (error.code == 'incomplete_scorecard') {
-      final missing = error.missingHoles;
-      await _showMissingHoles(context, missing);
+      await _showMissingHoles(context, error.missingHoles);
       return;
     }
 
@@ -71,13 +74,7 @@ class SummaryScreen extends StatelessWidget {
       ),
     );
 
-    if (goTo != null && context.mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => HoleEntryScreen(store: store, initialHole: goTo),
-        ),
-      );
-    }
+    if (goTo != null && context.mounted) Navigator.pop(context, goTo);
   }
 
   @override
@@ -85,8 +82,10 @@ class SummaryScreen extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
+        final theme = Theme.of(context);
         final card = store.card;
         final scores = card.scores;
+        final holes = scores.length;
 
         final zoneEntered =
             scores.where((s) => s.enterZoneResult == ZoneResult.check).length;
@@ -101,43 +100,37 @@ class SummaryScreen extends StatelessWidget {
         final totalPutts = scores.fold<int>(0, (sum, s) => sum + (s.totalPutts ?? 0));
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Round summary')),
+          appBar: AppBar(title: const Text('Scorecard')),
           body: ListView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
             children: [
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      Icon(card.isPublished ? Icons.lock : Icons.edit_note),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          card.isPublished
-                              ? 'Published ${card.date} — this card can no longer be edited.'
-                              : '${card.holesRecorded} of ${scores.length} holes recorded.',
-                        ),
-                      ),
-                    ],
-                  ),
+              Center(
+                child: Text(
+                  card.isPublished
+                      ? 'Published ${card.date} — this card can no longer be edited.'
+                      : '$holes holes · ${card.holesRecorded} recorded · tap a hole to edit it',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.hintColor),
                 ),
               ),
-              const SizedBox(height: 16),
-              _Tally(
-                label: 'Entered scoring zone',
-                value: '$zoneEntered / ${scores.length}',
+              const SizedBox(height: 12),
+              ScorecardGrid(
+                scores: scores,
+                onSelectHole: card.isPublished
+                    ? null
+                    : (hole) => Navigator.pop(context, hole),
               ),
-              _Tally(
-                label: 'Down in 3',
-                value: '$downInThree / ${scores.length}',
-              ),
+              const SizedBox(height: 24),
+              Text('Round totals', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              _Tally(label: 'Entered scoring zone', value: '$zoneEntered / $holes'),
+              _Tally(label: 'Down in 3', value: '$downInThree / $holes'),
               _Tally(label: 'Penalties (O)', value: '$penalties'),
               _Tally(label: 'Short putts missed', value: '$shortPuttsMissed'),
               _Tally(label: 'Long putts made (+)', value: '$bonusPutts'),
               _Tally(label: 'Total putts', value: '$totalPutts'),
               const SizedBox(height: 24),
-              if (!card.isPublished)
+              if (!card.isPublished) ...[
                 FilledButton.icon(
                   onPressed: store.publishing ? null : () => _publish(context),
                   icon: store.publishing
@@ -149,11 +142,10 @@ class SummaryScreen extends StatelessWidget {
                       : const Icon(Icons.flag),
                   label: const Text('Publish round'),
                 ),
-              if (!card.isPublished) ...[
                 const SizedBox(height: 8),
                 Text(
                   'Publishing closes the round out and frees you to start the next one.',
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: theme.textTheme.bodySmall,
                 ),
               ],
             ],
@@ -173,7 +165,7 @@ class _Tally extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
