@@ -1,4 +1,4 @@
-# Scoring Method Scorecard
+# rubywestband
 
 A virtual golf scorecard built around **The Scoring Method**, a course-management system by PGA
 professional Will Robins that grades you against a 100-yard "scoring zone" rather than
@@ -94,10 +94,11 @@ make client-run       # opens in Chrome
 ```
 
 Running in a browser makes the app cross-origin to the API, so the server needs CORS — which it
-leaves off entirely unless asked. Start it with the origin `flutter run` reports:
+leaves off entirely unless asked. `make client-run` pins the web port to 5100 so this origin stays
+the same across restarts:
 
 ```bash
-CORS_ALLOWED_ORIGINS=http://localhost:PORT make run
+CORS_ALLOWED_ORIGINS=http://localhost:5100 make run
 ```
 
 On the iOS simulator or a device that step is unnecessary, since native HTTP requests have no origin.

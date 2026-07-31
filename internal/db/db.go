@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/robertbonagura/scoring-method-scorecard/internal/round"
-	"github.com/robertbonagura/scoring-method-scorecard/internal/store"
+	"github.com/RobertBonagura/rubywestband/internal/round"
+	"github.com/RobertBonagura/rubywestband/internal/store"
 )
 
 // Connect opens the pool and verifies the database is actually reachable

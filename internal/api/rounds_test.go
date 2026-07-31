@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/robertbonagura/scoring-method-scorecard/internal/round"
-	"github.com/robertbonagura/scoring-method-scorecard/internal/store"
+	"github.com/RobertBonagura/rubywestband/internal/round"
+	"github.com/RobertBonagura/rubywestband/internal/store"
 )
 
 type stubRounds struct {

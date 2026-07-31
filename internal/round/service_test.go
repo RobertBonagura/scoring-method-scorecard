@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/robertbonagura/scoring-method-scorecard/internal/store"
+	"github.com/RobertBonagura/rubywestband/internal/store"
 )
 
 // fakeQuerier is an in-memory stand-in for the generated store. It records what

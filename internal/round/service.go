@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/robertbonagura/scoring-method-scorecard/internal/store"
+	"github.com/RobertBonagura/rubywestband/internal/store"
 )
 
 // Querier is the subset of the generated store this package needs. Depending on

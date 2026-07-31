@@ -1,4 +1,4 @@
-module github.com/robertbonagura/scoring-method-scorecard
+module github.com/RobertBonagura/rubywestband
 
 go 1.26.0
 
