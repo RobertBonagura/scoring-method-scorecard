@@ -45,7 +45,10 @@ func run() error {
 	}
 	defer pool.Close()
 
-	server := api.NewServer(round.NewService(db.NewTxRunner(pool)), pool, logger)
+	server := api.NewServer(round.NewService(db.NewTxRunner(pool)), pool, logger, cfg.CORSAllowedOrigins)
+	if len(cfg.CORSAllowedOrigins) > 0 {
+		logger.Warn("CORS enabled", "origins", cfg.CORSAllowedOrigins)
+	}
 
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,

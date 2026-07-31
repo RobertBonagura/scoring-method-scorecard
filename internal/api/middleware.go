@@ -74,6 +74,57 @@ func logging(logger *slog.Logger) middleware {
 	}
 }
 
+// corsMaxAge lets a browser cache a preflight result. The hole-entry screen
+// sends one PATCH per grade tap, and without this every one of them would be
+// preceded by its own OPTIONS round trip.
+const corsMaxAge = "600"
+
+// cors answers cross-origin requests from an allowed origin. It exists for the
+// Flutter client during development: run in Chrome it is served from its own
+// origin, unlike the debug web client, which the Vite proxy keeps same-origin.
+//
+// Preflight is the part that matters here. A PATCH carrying
+// Content-Type: application/json is not a CORS-simple request, so the browser
+// sends an OPTIONS first and never issues the PATCH at all unless that is
+// answered. ServeMux has no route for OPTIONS, so this must reply before
+// routing rather than after it.
+//
+// Origins are compared exactly and echoed back rather than answered with "*",
+// so the allowed set is whatever was configured and nothing else.
+func cors(origins []string) middleware {
+	allowed := make(map[string]struct{}, len(origins))
+	for _, o := range origins {
+		allowed[o] = struct{}{}
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			// Set whether or not the origin matched: once this middleware is
+			// installed the response depends on Origin either way, and a cache
+			// that did not key on it could hand an allowed origin's headers to
+			// a disallowed one.
+			h.Add("Vary", "Origin")
+
+			origin := r.Header.Get("Origin")
+			if _, ok := allowed[origin]; ok && origin != "" {
+				h.Set("Access-Control-Allow-Origin", origin)
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Headers", "Content-Type, X-Request-Id")
+				h.Set("Access-Control-Expose-Headers", "X-Request-Id")
+				h.Set("Access-Control-Max-Age", corsMaxAge)
+
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // recoverer turns a panic in a handler into a 500 instead of tearing down the
 // connection. One bad request must not take a pod out of rotation.
 func recoverer(logger *slog.Logger) middleware {

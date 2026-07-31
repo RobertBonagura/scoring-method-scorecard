@@ -68,8 +68,12 @@ func (s *stubRounds) DeleteRound(_ context.Context, id uuid.UUID) error {
 }
 
 func newTestServer(rounds RoundService) http.Handler {
+	return newTestServerWithCORS(rounds, nil)
+}
+
+func newTestServerWithCORS(rounds RoundService, corsOrigins []string) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewServer(rounds, nil, logger).Handler()
+	return NewServer(rounds, nil, logger, corsOrigins).Handler()
 }
 
 func post(t *testing.T, h http.Handler, path, body string) *httptest.ResponseRecorder {

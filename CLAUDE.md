@@ -15,8 +15,12 @@ all 18 holes, and publish it:
 - `DELETE /scorecards/{scorecard_id}`
 - `/healthz` and `/readyz`
 
-The React debug client in `client/` covers all of them. Not yet built: the FR2 assessment engine,
-and any Docker/EKS deployment.
+Two clients call them: the Flutter app in `client/` (the primary one) and the React debug client in
+`debug-client/`. Not yet built: course discovery (`GET /courses`), auth, the FR2 assessment engine,
+and any Docker/EKS deployment. FR2 is deliberately on the back burner behind client work.
+
+Because there is no `GET /courses` and no auth yet, both clients hardcode the seed course and user
+UUIDs from `db/migrations/00002_seed_course.sql`. That is a known stopgap, not a pattern to copy.
 
 Two things about `PATCH` scores are load-bearing and easy to break:
 
@@ -39,9 +43,11 @@ Two things about `PATCH` scores are load-bearing and easy to break:
 | `make run` / `make build` | Run / compile the API |
 | `make test` | `go test ./...` |
 | `make db-psql` | `psql` shell inside the container |
-| `make client-install` / `make client-dev` / `make client-build` | Debug web client: install, serve on :5173, typecheck + build |
+| `make client-get` / `make client-run` / `make client-analyze` / `make client-test` | Flutter client: pub get, run in Chrome, analyze, test |
+| `make debug-client-install` / `make debug-client-dev` / `make debug-client-build` | Debug web client: install, serve on :5173, typecheck + build |
 
-There is no linter configured; use `gofmt -l .` and `go vet ./...`.
+There is no linter configured; use `gofmt -l .` and `go vet ./...`. For the Flutter client, use
+`make client-analyze`.
 
 `goose` and `sqlc` are pinned as Go tools in `go.mod` — invoke them as `go tool goose` / `go tool
 sqlc`, never assume a global install.
@@ -56,7 +62,8 @@ internal/db/        pgx pool + transaction runner
 internal/store/     sqlc-GENERATED — never hand-edit; change db/queries and run `make sqlc`
 db/migrations/      goose migrations (never edit an applied one; add a new file)
 db/queries/         SQL that sqlc compiles into internal/store
-client/             React + Vite debug web client — self-contained, own package.json/tsconfig
+client/             Flutter mobile app — the primary client, self-contained
+debug-client/       React + Vite debug web client — self-contained, own package.json/tsconfig
 ```
 
 - `internal/round` depends on the `Querier` / `TxRunner` interfaces it declares, not on pgx. Keep it
@@ -67,16 +74,28 @@ client/             React + Vite debug web client — self-contained, own packag
   scorecard plus its 18 score rows) belongs in one transaction.
 - Errors: domain packages return sentinel errors / typed errors; `internal/api` owns the mapping
   from those to status codes and the `{"error":{"code","message","details"}}` envelope.
-- `client/` is a debugging tool, not the product — the real client is the mobile app, out of scope
-  here. Keep it dependency-light (React + Vite only) and only surface endpoints that actually exist.
-  It calls same-origin relative paths through the Vite dev proxy, so the Go server needs no CORS
-  handling; a new top-level API path must be added to `proxy` in `client/vite.config.ts`.
-- `client/src/types.ts` mirrors the wire contract by hand, for the same reason `internal/api` does.
-  When a response shape changes, both sides get updated deliberately.
+- `client/` is the Flutter app and the product. Keep it dependency-light (`http` only, `setState`
+  plus one `ChangeNotifier` — no routing or state-management packages) and only surface endpoints
+  that actually exist. Its API base URL comes from `--dart-define=API_BASE_URL`, so it is never
+  hardcoded to a host.
+- `debug-client/` is a debugging tool, not the product. Keep it dependency-light (React + Vite only).
+  It calls same-origin relative paths through the Vite dev proxy, so it needs no CORS; a new
+  top-level API path must be added to `proxy` in `debug-client/vite.config.ts`.
+- CORS exists only for the Flutter client running in a browser, which is served from its own origin.
+  It is off unless `CORS_ALLOWED_ORIGINS` is set, and the middleware is left out of the chain
+  entirely when unset — keep it that way rather than defaulting it to `*`.
+- The wire contract is mirrored by hand in three places: `internal/api`, `debug-client/src/types.ts`
+  and `client/lib/models/`. That is deliberate — a response shape change should be a decision in each
+  consumer, not a silent regeneration — but at a fourth consumer, generate from an OpenAPI spec.
+- The Flutter client builds `PATCH` bodies by inserting only the keys it means to change, with an
+  explicit `null` to clear a grade. Never serialize a whole model with nulls for untouched fields:
+  that would wipe grades, for the absent-vs-null reason above.
 
 ## What this project is
 
-A backend service for a virtual golf scorecard app implementing "The Scoring Method" (a course-management/practice system — full rules in `docs/THE_SCORING_METHOD.md`). The mobile client is out of scope for this repo; this repo builds the backend API the mobile client (and a minimal debug web UI) will call.
+A virtual golf scorecard app implementing "The Scoring Method" (a course-management/practice system — full rules in `docs/THE_SCORING_METHOD.md`). The repo holds the Go backend API, the Flutter mobile app that is its primary client, and a minimal React debug UI.
+
+The mobile app was originally out of scope here and is not any more — the user experience is now the priority, and FR2 is deferred behind it.
 
 The two functional requirements driving the design (see `BRAIN_DUMP.md`):
 1. A user can play a round and record Scoring Method stats for all 18 holes.
